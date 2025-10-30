@@ -1,4 +1,9 @@
-import { Injectable, MessageEvent, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  MessageEvent,
+  Logger,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { DatastarModuleOptions } from './datastar.module';
 import * as path from 'path';
 import { glob } from 'glob';
@@ -49,7 +54,8 @@ export class PugRenderer implements TemplateRenderer {
 }
 
 @Injectable()
-export class DatastarService {
+export class DatastarService implements OnModuleDestroy {
+  private watcher: chokidar.FSWatcher | null = null;
   private readonly options: DatastarServiceOptions;
   private readonly logger = new Logger(DatastarService.name);
   private renderer: TemplateRenderer | null = null;
@@ -130,11 +136,22 @@ export class DatastarService {
       process.cwd(),
       this.options.baseViewDir.split('/**')[0],
     );
-    const watcher = chokidar.watch(templateRoot, {
+    // If a watcher already exists, close it before creating a new one to avoid leaks
+    if (this.watcher) {
+      // close returns a Promise in chokidar; fire-and-forget with a catch to avoid unhandled rejections
+      try {
+        this.watcher.close().catch(() => {});
+      } catch {
+        // ignore synchronous errors
+      }
+      this.watcher = null;
+    }
+
+    this.watcher = chokidar.watch(templateRoot, {
       persistent: true,
       ignoreInitial: true,
     });
-    watcher
+    this.watcher
       .on('change', (filePath) => {
         this.compileAndUpdate(filePath);
       })
@@ -387,5 +404,16 @@ export class DatastarService {
       patch[key] = null;
     }
     return this.patchSignals(JSON.stringify(patch), options);
+  }
+
+  public async onModuleDestroy(): Promise<void> {
+    if (this.watcher) {
+      try {
+        await this.watcher.close();
+      } catch (err) {
+        this.logger.warn(`Error closing template watcher: ${err}`);
+      }
+      this.watcher = null;
+    }
   }
 }
